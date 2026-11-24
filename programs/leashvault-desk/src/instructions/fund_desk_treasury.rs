@@ -10,6 +10,7 @@ pub struct FundDeskTreasury<'info> {
         seeds = [DESK_SEED],
         bump = desk_config.bump,
         has_one = desk_admin @ DeskError::UnauthorizedDeskAdmin,
+        has_one = usdc_mint @ DeskError::InvalidMint,
     )]
     pub desk_config: Account<'info, DeskConfig>,
 

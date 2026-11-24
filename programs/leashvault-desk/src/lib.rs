@@ -9,7 +9,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("AF8sqtkxVPJUmy48d8XSGNX8imYoBkypk5Jes98LYL9v");
+declare_id!("7uQcF9aDjLZQncF2nP4rJHh4Be7Pi1wNjuTbqdBQi637");
 
 #[program]
 pub mod leashvault_desk {

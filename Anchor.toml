@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-leashvault_desk = "AF8sqtkxVPJUmy48d8XSGNX8imYoBkypk5Jes98LYL9v"
+leashvault_desk = "7uQcF9aDjLZQncF2nP4rJHh4Be7Pi1wNjuTbqdBQi637"
 
 [provider]
 cluster = "localnet"

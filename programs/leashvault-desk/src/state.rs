@@ -3,7 +3,8 @@ use anchor_lang::prelude::*;
 #[account]
 #[derive(InitSpace)]
 pub struct DeskConfig {
-    pub desk_admin: Pubkey,
+    pub desk_admin: Pubkey,     
+    pub usdc_mint: Pubkey,
     pub bump: u8,
 }
 
@@ -15,6 +16,7 @@ pub struct DeskTicker {
     pub desk_price: u64,
     pub price_decimals: u8,
     pub treasury: Pubkey,
+    pub usdc_mint: Pubkey,
     pub listed: bool,
     pub bump: u8,
 }

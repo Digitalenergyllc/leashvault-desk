@@ -32,21 +32,26 @@ fn funded_wallet(svm: &mut LiteSVM) -> Keypair {
     kp
 }
 
-fn send_initialize_desk(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey) -> bool {
+fn send_initialize_desk_with_mint(
+    svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, usdc_mint: Pubkey,
+) -> bool {
     let ix = Instruction::new_with_bytes(
         leashvault_desk::id(),
         &leashvault_desk::instruction::InitializeDesk {}.data(),
         leashvault_desk::accounts::InitializeDesk {
             desk_admin: signer.pubkey(),
             desk_config: desk_pda,
+            usdc_mint,
             system_program: anchor_lang::system_program::ID,
         }
         .to_account_metas(None),
     );
-    let blockhash = svm.latest_blockhash();
-    let msg = Message::new_with_blockhash(&[ix], Some(&signer.pubkey()), &blockhash);
-    let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &[signer]).unwrap();
-    svm.send_transaction(tx).is_ok()
+    send_ix(svm, signer, ix)
+}
+
+fn send_initialize_desk(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey) -> bool {
+    let usdc_mint = CreateMint::new(svm, signer).decimals(6).send().unwrap();
+    send_initialize_desk_with_mint(svm, signer, desk_pda, usdc_mint)
 }
 
 fn read_desk(svm: &LiteSVM, desk_pda: Pubkey) -> DeskConfig {
@@ -133,10 +138,10 @@ struct Treasury {
 fn desk_with_treasury() -> Treasury {
     let (mut svm, desk_pda) = setup();
     let admin = funded_wallet(&mut svm);
-    assert!(send_initialize_desk(&mut svm, &admin, desk_pda));
+    let usdc_mint = CreateMint::new(&mut svm, &admin).decimals(6).send().unwrap();
+    assert!(send_initialize_desk_with_mint(&mut svm, &admin, desk_pda, usdc_mint));
 
     // Mock USDC with 6 decimals; the admin is the mint authority
-    let usdc_mint = CreateMint::new(&mut svm, &admin).decimals(6).send().unwrap();
     // Admin's USDC account, holding 1,000 USDC
     let admin_usdc = CreateAssociatedTokenAccount::new(&mut svm, &admin, &usdc_mint).send().unwrap();
     MintTo::new(&mut svm, &admin, &usdc_mint, &admin_usdc, 1_000_000_000).send().unwrap();
@@ -152,26 +157,34 @@ fn desk_with_treasury() -> Treasury {
     Treasury { svm, desk_pda, admin, stock_mint, usdc_mint, admin_usdc, treasury }
 }
 
-fn send_fund_treasury(t: &mut Treasury, signer: &Keypair, source: Pubkey, amount: u64) -> bool {
+fn token_balance(svm: &LiteSVM, account: Pubkey) -> u64 {
+    get_spl_account::<TokenAccountState>(svm, &account).unwrap().amount
+}
+
+fn send_fund(
+    svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_mint: Pubkey,
+    usdc_mint: Pubkey, source: Pubkey, treasury: Pubkey, amount: u64,
+) -> bool {
     let ix = Instruction::new_with_bytes(
         leashvault_desk::id(),
         &leashvault_desk::instruction::FundDeskTreasury { amount }.data(),
         leashvault_desk::accounts::FundDeskTreasury {
             desk_admin: signer.pubkey(),
-            desk_config: t.desk_pda,
-            desk_ticker: ticker_pda(t.stock_mint),
-            usdc_mint: t.usdc_mint,
+            desk_config: desk_pda,
+            desk_ticker: ticker_pda(stock_mint),
+            usdc_mint,
             admin_source: source,
-            treasury: t.treasury,
+            treasury,
             token_program: spl_token::ID,
         }
         .to_account_metas(None),
     );
-    send_ix(&mut t.svm, signer, ix)
+    send_ix(svm, signer, ix)
 }
 
-fn token_balance(svm: &LiteSVM, account: Pubkey) -> u64 {
-    get_spl_account::<TokenAccountState>(svm, &account).unwrap().amount
+fn send_fund_treasury(t: &mut Treasury, signer: &Keypair, source: Pubkey, amount: u64) -> bool {
+    let (desk, stock, usdc, treasury) = (t.desk_pda, t.stock_mint, t.usdc_mint, t.treasury);
+    send_fund(&mut t.svm, signer, desk, stock, usdc, source, treasury, amount)
 }
 // --- tests ---
 
@@ -301,4 +314,27 @@ fn zero_amount_funding_rejected() {
     let ok = send_fund_treasury(&mut t, &admin, source, 0);
     assert!(!ok, "zero funding should fail");
     assert_eq!(token_balance(&t.svm, t.treasury), 0);
+}
+
+#[test]
+fn req32_treasury_only_accepts_desk_usdc() {
+    // Given a desk whose recorded USDC is the real mock USDC
+    let mut t = desk_with_treasury();
+    let admin = t.admin.insecure_clone();
+    // And a fake token, with a second stock whose treasury holds the fake token
+    let fake_mint = CreateMint::new(&mut t.svm, &admin).decimals(6).send().unwrap();
+    let admin_fake = CreateAssociatedTokenAccount::new(&mut t.svm, &admin, &fake_mint).send().unwrap();
+    MintTo::new(&mut t.svm, &admin, &fake_mint, &admin_fake, 1_000_000).send().unwrap();
+    let stock2 = Pubkey::new_unique();
+    let fake_treasury = CreateAssociatedTokenAccount::new(&mut t.svm, &admin, &fake_mint)
+        .owner(&ticker_pda(stock2))
+        .send()
+        .unwrap();
+    let desk = t.desk_pda;
+    assert!(send_list_stock_with_treasury(&mut t.svm, &admin, desk, stock2, fake_treasury));
+    // When the admin funds that treasury with the fake token
+    let ok = send_fund(&mut t.svm, &admin, desk, stock2, fake_mint, admin_fake, fake_treasury, 1_000_000);
+    // Then it is rejected
+    assert!(!ok, "funding with a non-desk mint should fail");
+    assert_eq!(token_balance(&t.svm, fake_treasury), 0);
 }

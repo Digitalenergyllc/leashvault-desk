@@ -12,5 +12,7 @@ pub enum DeskError {
     InvalidTreasuryAccount,
     #[msg("Amount must be greater than zero")]
     InvalidAmount,
+    #[msg("Mint does not match the desk's mock USDC")]
+    InvalidMint,
 }
 
