@@ -85,6 +85,36 @@ fn read_ticker(svm: &LiteSVM, stock_mint: Pubkey) -> DeskTicker {
     let account = svm.get_account(&ticker_pda(stock_mint)).expect("ticker account missing");
     DeskTicker::try_deserialize(&mut account.data.as_slice()).unwrap()
 }
+
+fn send_set_price(
+    svm: &mut LiteSVM,
+    signer: &Keypair,
+    desk_pda: Pubkey,
+    stock_mint: Pubkey,
+    price: u64,
+) -> bool {
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::DeskSetPrice { price }.data(),
+        leashvault_desk::accounts::DeskSetPrice {
+            desk_admin: signer.pubkey(),
+            desk_config: desk_pda,
+            desk_ticker: ticker_pda(stock_mint),
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
+}
+
+fn desk_with_listed_stock() -> (LiteSVM, Pubkey, Keypair, Pubkey) {
+    let (mut svm, desk_pda) = setup();
+    let admin = funded_wallet(&mut svm);
+    assert!(send_initialize_desk(&mut svm, &admin, desk_pda));
+    let stock_mint = Pubkey::new_unique();
+    assert!(send_list_stock(&mut svm, &admin, desk_pda, stock_mint));
+    (svm, desk_pda, admin, stock_mint)
+}
+
 // --- tests ---
 
 #[test]
@@ -141,4 +171,39 @@ fn req60_non_admin_cannot_list_stock() {
     // Then it is rejected and no ticker account exists
     assert!(!ok, "non-admin listing should fail");
     assert!(svm.get_account(&ticker_pda(stock_mint)).is_none());
+}
+
+#[test]
+fn req31_admin_sets_price() {
+    // Given a listed stock
+    let (mut svm, desk_pda, admin, stock_mint) = desk_with_listed_stock();
+    // When the admin sets a price of $250.00 (25000 with 2 decimals)
+    assert!(send_set_price(&mut svm, &admin, desk_pda, stock_mint, 25_000));
+    // Then the stored price is updated
+    assert_eq!(read_ticker(&svm, stock_mint).desk_price, 25_000);
+}
+
+#[test]
+fn req61_zero_price_rejected() {
+    // Given a listed stock with a price
+    let (mut svm, desk_pda, admin, stock_mint) = desk_with_listed_stock();
+    assert!(send_set_price(&mut svm, &admin, desk_pda, stock_mint, 25_000));
+    // When the admin sets the price to zero
+    let ok = send_set_price(&mut svm, &admin, desk_pda, stock_mint, 0);
+    // Then it is rejected and the old price stays
+    assert!(!ok, "zero price should fail");
+    assert_eq!(read_ticker(&svm, stock_mint).desk_price, 25_000);
+}
+
+#[test]
+fn req60_non_admin_cannot_set_price() {
+    // Given a listed stock with a price
+    let (mut svm, desk_pda, admin, stock_mint) = desk_with_listed_stock();
+    assert!(send_set_price(&mut svm, &admin, desk_pda, stock_mint, 25_000));
+    // When another wallet tries to change the price
+    let attacker = funded_wallet(&mut svm);
+    let ok = send_set_price(&mut svm, &attacker, desk_pda, stock_mint, 1);
+    // Then it is rejected and the price is unchanged
+    assert!(!ok, "non-admin price change should fail");
+    assert_eq!(read_ticker(&svm, stock_mint).desk_price, 25_000);
 }

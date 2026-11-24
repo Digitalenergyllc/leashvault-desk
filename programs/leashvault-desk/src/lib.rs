@@ -27,5 +27,9 @@ pub mod leashvault_desk {
     ) -> Result<()> {
         desk_list_stock::handler(ctx, stock_mint, treasury, price_decimals)
     }
-}
 
+    pub fn desk_set_price(ctx: Context<DeskSetPrice>, price: u64) -> Result<()> {
+        desk_set_price::handler(ctx, price)
+    }
+
+}
