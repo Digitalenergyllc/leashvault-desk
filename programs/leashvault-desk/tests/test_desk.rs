@@ -9,6 +9,10 @@ use {
     solana_message::{Message, VersionedMessage},
     solana_signer::Signer,
     solana_transaction::versioned::VersionedTransaction,
+    litesvm_token::{
+        get_spl_account, spl_token::{self, state::Account as TokenAccountState},
+        CreateAssociatedTokenAccount, CreateMint, MintTo,
+    },
 };
 
 // --- helpers ---
@@ -61,15 +65,12 @@ fn ticker_pda(stock_mint: Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[b"desk_ticker", stock_mint.as_ref()], &leashvault_desk::id()).0
 }
 
-fn send_list_stock(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_mint: Pubkey) -> bool {
+fn send_list_stock_with_treasury(
+    svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_mint: Pubkey, treasury: Pubkey,
+) -> bool {
     let ix = Instruction::new_with_bytes(
         leashvault_desk::id(),
-        &leashvault_desk::instruction::DeskListStock {
-            stock_mint,
-            treasury: Pubkey::new_unique(),
-            price_decimals: 2,
-        }
-        .data(),
+        &leashvault_desk::instruction::DeskListStock { stock_mint, treasury, price_decimals: 2 }.data(),
         leashvault_desk::accounts::DeskListStock {
             desk_admin: signer.pubkey(),
             desk_config: desk_pda,
@@ -79,6 +80,10 @@ fn send_list_stock(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_
         .to_account_metas(None),
     );
     send_ix(svm, signer, ix)
+}
+
+fn send_list_stock(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_mint: Pubkey) -> bool {
+    send_list_stock_with_treasury(svm, signer, desk_pda, stock_mint, Pubkey::new_unique())
 }
 
 fn read_ticker(svm: &LiteSVM, stock_mint: Pubkey) -> DeskTicker {
@@ -115,6 +120,59 @@ fn desk_with_listed_stock() -> (LiteSVM, Pubkey, Keypair, Pubkey) {
     (svm, desk_pda, admin, stock_mint)
 }
 
+struct Treasury {
+    svm: LiteSVM,
+    desk_pda: Pubkey,
+    admin: Keypair,
+    stock_mint: Pubkey,
+    usdc_mint: Pubkey,
+    admin_usdc: Pubkey,
+    treasury: Pubkey,
+}
+
+fn desk_with_treasury() -> Treasury {
+    let (mut svm, desk_pda) = setup();
+    let admin = funded_wallet(&mut svm);
+    assert!(send_initialize_desk(&mut svm, &admin, desk_pda));
+
+    // Mock USDC with 6 decimals; the admin is the mint authority
+    let usdc_mint = CreateMint::new(&mut svm, &admin).decimals(6).send().unwrap();
+    // Admin's USDC account, holding 1,000 USDC
+    let admin_usdc = CreateAssociatedTokenAccount::new(&mut svm, &admin, &usdc_mint).send().unwrap();
+    MintTo::new(&mut svm, &admin, &usdc_mint, &admin_usdc, 1_000_000_000).send().unwrap();
+
+    // The treasury: a USDC account owned by the ticker's PDA
+    let stock_mint = Pubkey::new_unique();
+    let treasury = CreateAssociatedTokenAccount::new(&mut svm, &admin, &usdc_mint)
+        .owner(&ticker_pda(stock_mint))
+        .send()
+        .unwrap();
+    assert!(send_list_stock_with_treasury(&mut svm, &admin, desk_pda, stock_mint, treasury));
+
+    Treasury { svm, desk_pda, admin, stock_mint, usdc_mint, admin_usdc, treasury }
+}
+
+fn send_fund_treasury(t: &mut Treasury, signer: &Keypair, source: Pubkey, amount: u64) -> bool {
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::FundDeskTreasury { amount }.data(),
+        leashvault_desk::accounts::FundDeskTreasury {
+            desk_admin: signer.pubkey(),
+            desk_config: t.desk_pda,
+            desk_ticker: ticker_pda(t.stock_mint),
+            usdc_mint: t.usdc_mint,
+            admin_source: source,
+            treasury: t.treasury,
+            token_program: spl_token::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(&mut t.svm, signer, ix)
+}
+
+fn token_balance(svm: &LiteSVM, account: Pubkey) -> u64 {
+    get_spl_account::<TokenAccountState>(svm, &account).unwrap().amount
+}
 // --- tests ---
 
 #[test]
@@ -206,4 +264,41 @@ fn req60_non_admin_cannot_set_price() {
     // Then it is rejected and the price is unchanged
     assert!(!ok, "non-admin price change should fail");
     assert_eq!(read_ticker(&svm, stock_mint).desk_price, 25_000);
+}
+
+#[test]
+fn req32_admin_funds_treasury() {
+    // Given a listed stock with an empty treasury and an admin holding 1,000 USDC
+    let mut t = desk_with_treasury();
+    let admin = t.admin.insecure_clone();
+    // When the admin funds the treasury with 100 USDC
+    let source = t.admin_usdc;
+    assert!(send_fund_treasury(&mut t, &admin, source, 100_000_000));
+    // Then the treasury holds 100 and the admin has 900
+    assert_eq!(token_balance(&t.svm, t.treasury), 100_000_000);
+    assert_eq!(token_balance(&t.svm, t.admin_usdc), 900_000_000);
+}
+
+#[test]
+fn req60_non_admin_cannot_fund_treasury() {
+    // Given an attacker holding their own USDC
+    let mut t = desk_with_treasury();
+    let attacker = funded_wallet(&mut t.svm);
+    let attacker_usdc = CreateAssociatedTokenAccount::new(&mut t.svm, &attacker, &t.usdc_mint).send().unwrap();
+    MintTo::new(&mut t.svm, &t.admin, &t.usdc_mint, &attacker_usdc, 50_000_000).send().unwrap();
+    // When the attacker tries to fund the treasury
+    let ok = send_fund_treasury(&mut t, &attacker, attacker_usdc, 50_000_000);
+    // Then it is rejected and the treasury stays empty
+    assert!(!ok, "non-admin funding should fail");
+    assert_eq!(token_balance(&t.svm, t.treasury), 0);
+}
+
+#[test]
+fn zero_amount_funding_rejected() {
+    let mut t = desk_with_treasury();
+    let admin = t.admin.insecure_clone();
+    let source = t.admin_usdc;
+    let ok = send_fund_treasury(&mut t, &admin, source, 0);
+    assert!(!ok, "zero funding should fail");
+    assert_eq!(token_balance(&t.svm, t.treasury), 0);
 }

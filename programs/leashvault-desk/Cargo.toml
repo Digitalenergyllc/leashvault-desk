@@ -30,7 +30,7 @@ solana-message = "4"
 solana-transaction = "4"
 solana-signer = "3.0.0"
 solana-keypair = "3.0.1"
-litesvm-token = "=0.18.2"
+litesvm-token = { version = "=0.18.2", features = ["token-2022"] }
 
 
 [lints.rust]

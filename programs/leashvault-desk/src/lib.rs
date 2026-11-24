@@ -31,5 +31,10 @@ pub mod leashvault_desk {
     pub fn desk_set_price(ctx: Context<DeskSetPrice>, price: u64) -> Result<()> {
         desk_set_price::handler(ctx, price)
     }
+    pub fn fund_desk_treasury(ctx: Context<FundDeskTreasury>, amount: u64) -> Result<()> {
+        fund_desk_treasury::handler(ctx, amount)
+    }
 
 }
+
+

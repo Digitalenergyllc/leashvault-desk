@@ -8,5 +8,9 @@ pub enum DeskError {
     StockNotListed,
     #[msg("Desk price must be greater than zero")]
     InvalidPrice,
+    #[msg("Treasury account does not match the listed treasury")]
+    InvalidTreasuryAccount,
+    #[msg("Amount must be greater than zero")]
+    InvalidAmount,
 }
 
