@@ -14,5 +14,7 @@ pub enum DeskError {
     InvalidAmount,
     #[msg("Mint does not match the desk's mock USDC")]
     InvalidMint,
+    #[msg("Stock mint must be a Token-2022 mint controlled by the desk")]
+    InvalidStockMint,
 }
 
