@@ -18,4 +18,14 @@ pub mod leashvault_desk {
     pub fn initialize_desk(ctx: Context<InitializeDesk>) -> Result<()> {
         initialize_desk::handler(ctx)
     }
+
+        pub fn desk_list_stock(
+        ctx: Context<DeskListStock>,
+        stock_mint: Pubkey,
+        treasury: Pubkey,
+        price_decimals: u8,
+    ) -> Result<()> {
+        desk_list_stock::handler(ctx, stock_mint, treasury, price_decimals)
+    }
 }
+

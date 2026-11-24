@@ -3,7 +3,7 @@ use {
         prelude::Pubkey, solana_program::instruction::Instruction, AccountDeserialize,
         InstructionData, ToAccountMetas,
     },
-    leashvault_desk::DeskConfig,
+    leashvault_desk::{DeskConfig, DeskTicker},
     litesvm::LiteSVM,
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
@@ -50,6 +50,41 @@ fn read_desk(svm: &LiteSVM, desk_pda: Pubkey) -> DeskConfig {
     DeskConfig::try_deserialize(&mut account.data.as_slice()).unwrap()
 }
 
+fn send_ix(svm: &mut LiteSVM, signer: &Keypair, ix: Instruction) -> bool {
+    let blockhash = svm.latest_blockhash();
+    let msg = Message::new_with_blockhash(&[ix], Some(&signer.pubkey()), &blockhash);
+    let tx = VersionedTransaction::try_new(VersionedMessage::Legacy(msg), &[signer]).unwrap();
+    svm.send_transaction(tx).is_ok()
+}
+
+fn ticker_pda(stock_mint: Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"desk_ticker", stock_mint.as_ref()], &leashvault_desk::id()).0
+}
+
+fn send_list_stock(svm: &mut LiteSVM, signer: &Keypair, desk_pda: Pubkey, stock_mint: Pubkey) -> bool {
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::DeskListStock {
+            stock_mint,
+            treasury: Pubkey::new_unique(),
+            price_decimals: 2,
+        }
+        .data(),
+        leashvault_desk::accounts::DeskListStock {
+            desk_admin: signer.pubkey(),
+            desk_config: desk_pda,
+            desk_ticker: ticker_pda(stock_mint),
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
+}
+
+fn read_ticker(svm: &LiteSVM, stock_mint: Pubkey) -> DeskTicker {
+    let account = svm.get_account(&ticker_pda(stock_mint)).expect("ticker account missing");
+    DeskTicker::try_deserialize(&mut account.data.as_slice()).unwrap()
+}
 // --- tests ---
 
 #[test]
@@ -75,4 +110,35 @@ fn req59_second_initialize_is_rejected() {
     // Then it is rejected and the admin is unchanged
     assert!(!ok, "second initialize should fail");
     assert_eq!(read_desk(&svm, desk_pda).desk_admin, admin.pubkey());
+}
+
+#[test]
+fn req30_admin_can_list_stock() {
+    // Given an initialized desk
+    let (mut svm, desk_pda) = setup();
+    let admin = funded_wallet(&mut svm);
+    assert!(send_initialize_desk(&mut svm, &admin, desk_pda));
+    // When the admin lists a stock
+    let stock_mint = Pubkey::new_unique();
+    assert!(send_list_stock(&mut svm, &admin, desk_pda, stock_mint));
+    // Then it is recorded as desk-listed, with no price yet
+    let ticker = read_ticker(&svm, stock_mint);
+    assert!(ticker.listed);
+    assert_eq!(ticker.stock_mint, stock_mint);
+    assert_eq!(ticker.desk_price, 0);
+}
+
+#[test]
+fn req60_non_admin_cannot_list_stock() {
+    // Given a desk owned by the admin
+    let (mut svm, desk_pda) = setup();
+    let admin = funded_wallet(&mut svm);
+    assert!(send_initialize_desk(&mut svm, &admin, desk_pda));
+    // When a different wallet tries to list a stock
+    let attacker = funded_wallet(&mut svm);
+    let stock_mint = Pubkey::new_unique();
+    let ok = send_list_stock(&mut svm, &attacker, desk_pda, stock_mint);
+    // Then it is rejected and no ticker account exists
+    assert!(!ok, "non-admin listing should fail");
+    assert!(svm.get_account(&ticker_pda(stock_mint)).is_none());
 }
