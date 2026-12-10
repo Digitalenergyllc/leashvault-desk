@@ -16,5 +16,15 @@ pub enum DeskError {
     InvalidMint,
     #[msg("Stock mint must be a Token-2022 mint controlled by the desk")]
     InvalidStockMint,
+        #[msg("Signer is not the vault owner")]
+    UnauthorizedOwner,
+    #[msg("Ticker is not listed on the desk")]
+    TickerNotDeskListed,
+    #[msg("Same ticker approved more than once")]
+    DuplicateTicker,
+    #[msg("Invalid trading limits")]
+    InvalidTradingLimits,
+        #[msg("Invalid agent address")]
+    InvalidAgent,
 }
 

@@ -30,7 +30,21 @@ pub mod leashvault_desk {
     pub fn fund_desk_treasury(ctx: Context<FundDeskTreasury>, amount: u64) -> Result<()> {
         fund_desk_treasury::handler(ctx, amount)
     }
-    
+        pub fn configure_trading_policy(
+        ctx: Context<ConfigureTradingPolicy>,
+        per_trade_cap: u64,
+        daily_trade_cap: u64,
+        minimum_trade_size: u64,
+        drawdown_bps: u16,
+    ) -> Result<()> {
+        configure_trading_policy::handler(ctx, per_trade_cap, daily_trade_cap, minimum_trade_size, drawdown_bps)
+    }
+        pub fn initialize_vault(ctx: Context<InitializeVault>) -> Result<()> {
+        initialize_vault::handler(ctx)
+    }
+        pub fn set_trading_agent(ctx: Context<SetTradingAgent>, agent: Pubkey) -> Result<()> {
+        set_trading_agent::handler(ctx, agent)
+    }
 }
 
 

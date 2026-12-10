@@ -3,7 +3,7 @@ use {
         prelude::Pubkey, solana_program::instruction::Instruction, AccountDeserialize,
         InstructionData, ToAccountMetas,
     },
-    leashvault_desk::{DeskConfig, DeskTicker},
+    leashvault_desk::{DeskConfig, DeskTicker, TradingPolicy, VaultConfig},
     litesvm::LiteSVM,
     solana_keypair::Keypair,
     solana_message::{Message, VersionedMessage},
@@ -206,8 +206,106 @@ fn send_fund_treasury(t: &mut Treasury, signer: &Keypair, source: Pubkey, amount
     let (desk, stock, usdc, treasury) = (t.desk_pda, t.stock_mint, t.usdc_mint, t.treasury);
     send_fund(&mut t.svm, signer, desk, stock, usdc, source, treasury, amount)
 }
-// --- tests ---
 
+// --- tests ---
+fn vault_pda(owner: Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"vault", owner.as_ref()], &leashvault_desk::id()).0
+}
+fn trading_cash_pda(vault: Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"trading_cash", vault.as_ref()], &leashvault_desk::id()).0
+}
+fn policy_pda(vault: Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"trading_policy", vault.as_ref()], &leashvault_desk::id()).0
+}
+
+fn send_initialize_vault(svm: &mut LiteSVM, owner: &Keypair, desk_pda: Pubkey, usdc_mint: Pubkey) -> bool {
+    let vault = vault_pda(owner.pubkey());
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::InitializeVault {}.data(),
+        leashvault_desk::accounts::InitializeVault {
+            owner: owner.pubkey(),
+            vault_config: vault,
+            desk_config: desk_pda,
+            usdc_mint,
+            trading_cash: trading_cash_pda(vault),
+            token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, owner, ix)
+}
+
+fn send_set_trading_agent(svm: &mut LiteSVM, signer: &Keypair, vault_owner: Pubkey, agent: Pubkey) -> bool {
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::SetTradingAgent { agent }.data(),
+        leashvault_desk::accounts::SetTradingAgent {
+            owner: signer.pubkey(),
+            vault_config: vault_pda(vault_owner),
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
+}
+
+fn send_configure_policy(
+    svm: &mut LiteSVM, signer: &Keypair, vault_owner: Pubkey, desk_pda: Pubkey,
+    tickers: &[Pubkey], per_trade_cap: u64, daily_trade_cap: u64, minimum_trade_size: u64, drawdown_bps: u16,
+) -> bool {
+    let vault = vault_pda(vault_owner);
+    let t = |i: usize| tickers.get(i).map(|m| ticker_pda(*m));
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::ConfigureTradingPolicy {
+            per_trade_cap, daily_trade_cap, minimum_trade_size, drawdown_bps,
+        }
+        .data(),
+        leashvault_desk::accounts::ConfigureTradingPolicy {
+            owner: signer.pubkey(),
+            vault_config: vault,
+            desk_config: desk_pda,
+            trading_policy: policy_pda(vault),
+            ticker_1: t(0),
+            ticker_2: t(1),
+            ticker_3: t(2),
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
+}
+
+fn read_vault(svm: &LiteSVM, owner: Pubkey) -> VaultConfig {
+    let a = svm.get_account(&vault_pda(owner)).expect("vault missing");
+    VaultConfig::try_deserialize(&mut a.data.as_slice()).unwrap()
+}
+fn read_policy(svm: &LiteSVM, owner: Pubkey) -> TradingPolicy {
+    let a = svm.get_account(&policy_pda(vault_pda(owner))).expect("policy missing");
+    TradingPolicy::try_deserialize(&mut a.data.as_slice()).unwrap()
+}
+
+struct VaultSetup {
+    svm: LiteSVM,
+    desk_pda: Pubkey,
+    owner: Keypair,
+    usdc_mint: Pubkey,
+    stock_mint: Pubkey,
+}
+
+fn vault_setup() -> VaultSetup {
+    let (mut svm, desk_pda) = setup();
+    let admin = funded_wallet(&mut svm);
+    let usdc_mint = CreateMint::new(&mut svm, &admin).decimals(6).send().unwrap();
+    assert!(send_initialize_desk_with_mint(&mut svm, &admin, desk_pda, usdc_mint));
+    let stock_mint = create_stock_mint(&mut svm, &admin);
+    assert!(send_list_stock(&mut svm, &admin, desk_pda, stock_mint));
+    assert!(send_set_price(&mut svm, &admin, desk_pda, stock_mint, 25_000));
+    let owner = funded_wallet(&mut svm);
+    assert!(send_initialize_vault(&mut svm, &owner, desk_pda, usdc_mint));
+    VaultSetup { svm, desk_pda, owner, usdc_mint, stock_mint }
+}
 #[test]
 fn req59_initialize_desk_records_admin() {
     // Given a fresh chain and a funded admin
@@ -381,4 +479,97 @@ fn listing_rejects_treasury_not_owned_by_ticker() {
     let ok = send_list_stock_with_treasury(&mut svm, &admin, desk_pda, stock_mint, wrong_treasury);
     // Then it is rejected
     assert!(!ok, "treasury not owned by the ticker should be rejected");
+}
+#[test]
+fn req01_initialize_vault_records_owner() {
+    let s = vault_setup();
+    let vault = read_vault(&s.svm, s.owner.pubkey());
+    assert_eq!(vault.owner, s.owner.pubkey());
+    assert!(!vault.is_frozen);
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(s.owner.pubkey()))), 0);
+}
+
+#[test]
+fn req02_second_vault_for_same_owner_rejected() {
+    let mut s = vault_setup();
+    s.svm.expire_blockhash(); // make the retry a genuinely new transaction
+    let ok = send_initialize_vault(&mut s.svm, &s.owner, s.desk_pda, s.usdc_mint);
+    assert!(!ok, "second vault should fail");
+}
+
+#[test]
+fn req03_owner_sets_trading_agent() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let agent = Keypair::new().pubkey();
+    assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent));
+    assert_eq!(read_vault(&s.svm, owner_pk).trading_agent, agent);
+}
+
+#[test]
+fn req03_non_owner_cannot_set_agent() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let attacker = funded_wallet(&mut s.svm);
+    let ok = send_set_trading_agent(&mut s.svm, &attacker, owner_pk, attacker.pubkey());
+    assert!(!ok, "non-owner should fail");
+    assert_eq!(read_vault(&s.svm, owner_pk).trading_agent, Pubkey::default());
+}
+
+#[test]
+fn req34_owner_configures_policy_and_version_bumps() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let stock = s.stock_mint;
+    // 500 USDC per trade, 2,000 per day, 1 minimum, 20% drawdown
+    assert!(send_configure_policy(&mut s.svm, &s.owner, owner_pk, s.desk_pda, &[stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000));
+    let p = read_policy(&s.svm, owner_pk);
+    assert_eq!(p.approved_count, 1);
+    assert_eq!(p.approved_tickers[0], stock);
+    assert_eq!(p.cash_mint, s.usdc_mint);
+    assert_eq!(p.version, 1);
+    // Update: version goes to 2, mirrored in the vault
+    s.svm.expire_blockhash();
+    assert!(send_configure_policy(&mut s.svm, &s.owner, owner_pk, s.desk_pda, &[stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000));
+    assert_eq!(read_policy(&s.svm, owner_pk).version, 2);
+    assert_eq!(read_vault(&s.svm, owner_pk).trading_policy_version, 2);
+}
+
+#[test]
+fn req52_invalid_limits_rejected() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let stock = s.stock_mint;
+    // minimum (600) above per-trade cap (500)
+    let ok = send_configure_policy(&mut s.svm, &s.owner, owner_pk, s.desk_pda, &[stock], 500_000_000, 2_000_000_000, 600_000_000, 2_000);
+    assert!(!ok, "invalid limits should fail");
+}
+
+#[test]
+fn req33_unlisted_ticker_rejected() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let admin = funded_wallet(&mut s.svm);
+    let unlisted = create_stock_mint(&mut s.svm, &admin); // never listed on the desk
+    let ok = send_configure_policy(&mut s.svm, &s.owner, owner_pk, s.desk_pda, &[unlisted], 500_000_000, 2_000_000_000, 1_000_000, 2_000);
+    assert!(!ok, "unlisted ticker should fail");
+}
+
+#[test]
+fn duplicate_ticker_rejected() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let stock = s.stock_mint;
+    let ok = send_configure_policy(&mut s.svm, &s.owner, owner_pk, s.desk_pda, &[stock, stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000);
+    assert!(!ok, "duplicate ticker should fail");
+}
+
+#[test]
+fn non_owner_cannot_configure_policy() {
+    let mut s = vault_setup();
+    let owner_pk = s.owner.pubkey();
+    let stock = s.stock_mint;
+    let attacker = funded_wallet(&mut s.svm);
+    let ok = send_configure_policy(&mut s.svm, &attacker, owner_pk, s.desk_pda, &[stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000);
+    assert!(!ok, "non-owner should fail");
 }
