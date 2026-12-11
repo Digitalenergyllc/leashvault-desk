@@ -439,6 +439,9 @@ fn risk_setup() -> (VaultSetup, Keypair) {
     s.svm.expire_blockhash();
     (s, agent)
 }
+fn usd(units: u64) -> String {
+    format!("${:.2}", units as f64 / 1_000_000.0)
+}
 #[test]
 fn req59_initialize_desk_records_admin() {
     // Given a fresh chain and a funded admin
@@ -922,4 +925,68 @@ fn owner_can_withdraw_from_frozen_vault() {
     assert_eq!(token_balance(&s.svm, wallet), 500_000_000);
     assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 0);
     assert!(read_vault(&s.svm, owner_pk).is_frozen);
+}
+#[test]
+fn demo_story() {
+    println!("\n=== LeashVault: an AI trading agent on an on-chain leash ===\n");
+
+    // 1. Desk lists a mock stock at $250; owner opens a vault with a policy
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let wallet = owner_usdc_with(&mut s, 1_000_000_000);
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    let vault = vault_pda(owner_pk);
+    println!("1. Desk lists stock at $250.00. Owner sets the leash:");
+    println!("   max $500/trade, $2,000/day, freeze at 20% drawdown");
+
+    // 2. Owner funds the vault
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 1_000_000_000));
+    println!("2. Owner deposits {}. Peak = {}",
+        usd(1_000_000_000), usd(read_policy(&s.svm, owner_pk).peak_value));
+
+    // 3. Owner appoints the agent
+    let agent = funded_wallet(&mut s.svm);
+    assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent.pubkey()));
+    println!("3. Owner appoints the trading agent");
+
+    // 4. Agent buys inside the leash
+    assert!(send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1));
+    s.svm.expire_blockhash();
+    println!("4. Agent buys 2 shares ($500): OK. Cash {}, shares {}",
+        usd(token_balance(&s.svm, trading_cash_pda(vault))),
+        token_balance(&s.svm, vault_shares_pda(&vault, &stock)));
+
+    // 5. Agent tries to break the leash
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 3, 1);
+    assert!(!ok);
+    s.svm.expire_blockhash();
+    println!("5. Agent tries 3 shares ($750, over the $500 cap): REFUSED");
+
+    // 6. Price rises -> peak follows
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 30_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    s.svm.expire_blockhash();
+    println!("6. Price rises to $300. Risk check: peak raised to {}",
+        usd(read_policy(&s.svm, owner_pk).peak_value));
+
+    // 7. Price crashes -> vault freezes
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 10_000));
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    s.svm.expire_blockhash();
+    assert!(read_vault(&s.svm, owner_pk).is_frozen);
+    println!("7. Price crashes to $100. Value $700 < floor $880: VAULT FROZEN");
+
+    // 8. Agent is stopped
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 1, 1);
+    assert!(!ok);
+    s.svm.expire_blockhash();
+    println!("8. Agent tries to buy 1 share: REFUSED (frozen)");
+
+    // 9. Owner still has full access
+    assert!(send_withdraw(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 500_000_000));
+    println!("9. Owner withdraws {} from the frozen vault: OK",
+        usd(token_balance(&s.svm, wallet)));
+
+    println!("\n=== The agent trades only inside the leash. The owner never loses control. ===\n");
 }
