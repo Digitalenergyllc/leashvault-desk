@@ -385,6 +385,40 @@ fn buy_setup() -> (VaultSetup, Keypair) {
     assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent.pubkey()));
     (s, agent)
 }
+fn send_check_risk(svm: &mut LiteSVM, caller: &Keypair, owner: Pubkey, stock_mint: Pubkey, usdc_mint: Pubkey) -> bool {
+    let vault = vault_pda(owner);
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::CheckRisk {}.data(),
+        leashvault_desk::accounts::CheckRisk {
+            caller: caller.pubkey(),
+            vault_config: vault,
+            trading_policy: policy_pda(vault),
+            desk_ticker: ticker_pda(stock_mint),
+            stock_mint,
+            usdc_mint,
+            trading_cash: trading_cash_pda(vault),
+            vault_shares: vault_shares_pda(&vault, &stock_mint),
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, caller, ix)
+}
+
+fn risk_setup() -> (VaultSetup, Keypair) {
+    // Owner deposits 1,000 USDC -> peak 1,000
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let source = owner_usdc_with(&mut s, 1_000_000_000);
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 1_000_000_000));
+    // Agent appointed and buys 2 shares at $250 -> 500 cash + 2 shares
+    let agent = funded_wallet(&mut s.svm);
+    assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent.pubkey()));
+    assert!(send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1));
+    s.svm.expire_blockhash();
+    (s, agent)
+}
 #[test]
 fn req59_initialize_desk_records_admin() {
     // Given a fresh chain and a funded admin
@@ -763,4 +797,56 @@ fn req41_daily_cap_enforced() {
     assert!(!ok, "fifth buy must exceed the daily cap");
     assert_eq!(read_policy(&s.svm, owner_pk).daily_traded, 2_000_000_000);
     assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 1_000_000_000);
+}
+#[test]
+fn risk_price_rise_raises_peak() {
+    let (mut s, _agent) = risk_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the price rises to $300 and anyone checks risk
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 30_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    // Then the peak follows the value up, and the vault stays open
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 1_100_000_000);
+    assert!(!read_vault(&s.svm, owner_pk).is_frozen);
+}
+
+#[test]
+fn risk_dip_to_floor_does_not_freeze() {
+    let (mut s, _agent) = risk_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the price drops to $150 -> value exactly $800 (the floor)
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 15_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    // Then not frozen, and the peak is unchanged
+    assert!(!read_vault(&s.svm, owner_pk).is_frozen);
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 1_000_000_000);
+}
+
+#[test]
+fn risk_drawdown_breach_freezes_vault() {
+    let (mut s, _agent) = risk_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the price drops to $100 -> value $700, below the $800 floor
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 10_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    // Then the vault is frozen
+    assert!(read_vault(&s.svm, owner_pk).is_frozen);
+}
+
+#[test]
+fn frozen_vault_refuses_agent_buy() {
+    let (mut s, agent) = risk_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // Given a vault frozen by a drawdown
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 10_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    // When the agent tries to buy 1 share ($100, well inside every cap)
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 1, 1);
+    // Then it is refused and cash is untouched
+    assert!(!ok, "frozen vault must refuse trades");
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 500_000_000);
 }

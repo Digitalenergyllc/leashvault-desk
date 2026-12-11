@@ -51,6 +51,9 @@ pub mod leashvault_desk {
         pub fn execute_buy(ctx: Context<ExecuteBuy>, shares: u64, expected_policy_version: u64) -> Result<()> {
         execute_buy::handler(ctx, shares, expected_policy_version)
     }
+        pub fn check_risk(ctx: Context<CheckRisk>) -> Result<()> {
+        check_risk::handler(ctx)
+    }
 }
 
 
