@@ -11,7 +11,14 @@ const { Keypair, PublicKey, SystemProgram, Transaction, LAMPORTS_PER_SOL } = anc
 const BN = (anchor as any).default.BN; // ESM: BN lives on the default export
 
 describe("LeashVault on devnet", () => {
-  const provider = anchor.AnchorProvider.env();
+    // Wait for "confirmed" (cluster-voted) state, so a load-balanced RPC
+  // never simulates against a server that hasn't seen our last tx yet
+  const env = anchor.AnchorProvider.env();
+  const provider = new anchor.AnchorProvider(
+    new anchor.web3.Connection(env.connection.rpcEndpoint, "confirmed"),
+    env.wallet,
+    { commitment: "confirmed", preflightCommitment: "confirmed" },
+  );
   anchor.setProvider(provider);
   const program = new anchor.Program(idl, provider) as any;
   const conn = provider.connection;
