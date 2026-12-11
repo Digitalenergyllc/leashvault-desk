@@ -12,3 +12,5 @@ pub const VAULT_SEED: &[u8] = b"vault";
 pub const TRADING_POLICY_SEED: &[u8] = b"trading_policy";
 
 pub const TRADING_CASH_SEED: &[u8] = b"trading_cash";
+
+pub const VAULT_SHARES_SEED: &[u8] = b"vault_shares";

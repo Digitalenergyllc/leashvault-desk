@@ -8,6 +8,7 @@ pub mod configure_trading_policy;
 pub mod initialize_vault;
 pub mod set_trading_agent;
 pub mod deposit_trading;
+pub mod execute_buy;
 
 pub use initialize_desk::*;
 pub use desk_list_stock::*;
@@ -17,3 +18,4 @@ pub use configure_trading_policy::*;
 pub use initialize_vault::*;
 pub use set_trading_agent::*;
 pub use deposit_trading::*;
+pub use execute_buy::*;

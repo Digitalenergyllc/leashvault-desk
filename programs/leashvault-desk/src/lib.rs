@@ -48,6 +48,9 @@ pub mod leashvault_desk {
         pub fn deposit_trading(ctx: Context<DepositTrading>, amount: u64) -> Result<()> {
         deposit_trading::handler(ctx, amount)
     }
+        pub fn execute_buy(ctx: Context<ExecuteBuy>, shares: u64, expected_policy_version: u64) -> Result<()> {
+        execute_buy::handler(ctx, shares, expected_policy_version)
+    }
 }
 
 

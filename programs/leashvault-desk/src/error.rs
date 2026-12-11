@@ -26,5 +26,19 @@ pub enum DeskError {
     InvalidTradingLimits,
         #[msg("Invalid agent address")]
     InvalidAgent,
+        #[msg("Vault is frozen")]
+    VaultFrozen,
+    #[msg("Signer is not the vault's trading agent")]
+    WrongAgent,
+    #[msg("Policy version mismatch")]
+    PolicyVersionMismatch,
+    #[msg("Ticker not approved by the owner")]
+    TickerNotApproved,
+    #[msg("Trade below the minimum size")]
+    TradeBelowMinimum,
+    #[msg("Trade exceeds the per-trade cap")]
+    TradeExceedsCap,
+    #[msg("Trade exceeds the daily cap")]
+    DailyTradeCapExceeded,
 }
 
