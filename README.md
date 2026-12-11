@@ -185,7 +185,9 @@ The wallet must be the one that created the desk (it is the desk admin and the m
 
 ## Future work
 
-Pyth price feeds, a sell side, an automatic risk check after each trade, owner unfreeze, multi-stock valuation.
+- **Pay side (from the original AgentVault design):** let the agent pay approved service providers from the vault under per-payment and daily caps. First target: [agents.rpc.digital-energy.io](https://agents.rpc.digital-energy.io), an x402 pay-per-request Solana RPC endpoint, so a trading agent can pay for its own RPC access inside the same leash.
+- Pyth price feeds instead of the admin-set desk price.
+- A sell side, an automatic risk check after each trade, owner unfreeze, and multi-stock valuation.
 
 ## Repository layout
 
