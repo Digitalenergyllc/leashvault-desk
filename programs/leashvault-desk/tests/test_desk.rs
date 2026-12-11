@@ -214,6 +214,12 @@ fn vault_pda(owner: Pubkey) -> Pubkey {
 fn trading_cash_pda(vault: Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[b"trading_cash", vault.as_ref()], &leashvault_desk::id()).0
 }
+fn vault_shares_pda(vault: &Pubkey, stock_mint: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(
+        &[b"vault_shares", vault.as_ref(), stock_mint.as_ref()],
+        &leashvault_desk::ID,
+    ).0
+}
 fn policy_pda(vault: Pubkey) -> Pubkey {
     Pubkey::find_program_address(&[b"trading_policy", vault.as_ref()], &leashvault_desk::id()).0
 }
@@ -339,6 +345,45 @@ fn send_deposit(
         .to_account_metas(None),
     );
     send_ix(svm, signer, ix)
+}
+fn send_buy(
+    svm: &mut LiteSVM, agent: &Keypair, owner: Pubkey,
+    stock_mint: Pubkey, usdc_mint: Pubkey, shares: u64, version: u64,
+) -> bool {
+    let vault = vault_pda(owner);
+    let treasury = read_ticker(svm, stock_mint).treasury;
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::ExecuteBuy { shares, expected_policy_version: version }.data(),
+        leashvault_desk::accounts::ExecuteBuy {
+            trading_agent: agent.pubkey(),
+            vault_config: vault,
+            trading_policy: policy_pda(vault),
+            desk_ticker: ticker_pda(stock_mint),
+            stock_mint,
+            usdc_mint,
+            trading_cash: trading_cash_pda(vault),
+            treasury,
+            vault_shares: vault_shares_pda(&vault, &stock_mint),
+            token_program: spl_token::ID,
+            system_program: anchor_lang::system_program::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, agent, ix)
+}
+fn buy_setup() -> (VaultSetup, Keypair) {
+    // Vault with the default policy (500/trade, 2,000/day, 1 min)
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    // Owner deposits 3,000 USDC
+    let source = owner_usdc_with(&mut s, 3_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 3_000_000_000));
+    // Owner appoints a funded agent
+    let agent = funded_wallet(&mut s.svm);
+    assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent.pubkey()));
+    (s, agent)
 }
 #[test]
 fn req59_initialize_desk_records_admin() {
@@ -655,4 +700,20 @@ fn zero_deposit_rejected() {
     let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
     let ok = send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 0);
     assert!(!ok, "zero deposit should fail");
+}
+#[test]
+fn req42_agent_buys_shares() {
+    // Given a funded vault with an agent
+    let (mut s, agent) = buy_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    let vault = vault_pda(owner_pk);
+    let treasury = read_ticker(&s.svm, stock).treasury;
+    let treasury_before = token_balance(&s.svm, treasury);
+    // When the agent buys 2 shares at $250 (version 1 = current policy)
+    assert!(send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1));
+    // Then 500 USDC moved to the treasury and the vault holds 2 shares
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault)), 2_500_000_000);
+    assert_eq!(token_balance(&s.svm, treasury), treasury_before + 500_000_000);
+    assert_eq!(token_balance(&s.svm, vault_shares_pda(&vault, &stock)), 2);
+    assert_eq!(read_policy(&s.svm, owner_pk).daily_traded, 500_000_000);
 }
