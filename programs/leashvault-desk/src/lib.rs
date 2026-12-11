@@ -54,8 +54,7 @@ pub mod leashvault_desk {
         pub fn check_risk(ctx: Context<CheckRisk>) -> Result<()> {
         check_risk::handler(ctx)
     }
+        pub fn withdraw_trading(ctx: Context<WithdrawTrading>, amount: u64) -> Result<()> {
+        withdraw_trading::handler(ctx, amount)
+    }
 }
-
-
-
-

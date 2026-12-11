@@ -10,6 +10,7 @@ pub mod set_trading_agent;
 pub mod deposit_trading;
 pub mod execute_buy;
 pub mod check_risk;
+pub mod withdraw_trading;
 
 pub use initialize_desk::*;
 pub use desk_list_stock::*;
@@ -21,3 +22,4 @@ pub use set_trading_agent::*;
 pub use deposit_trading::*;
 pub use execute_buy::*;
 pub use check_risk::*;
+pub use withdraw_trading::*;

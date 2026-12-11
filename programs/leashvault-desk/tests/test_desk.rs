@@ -346,6 +346,26 @@ fn send_deposit(
     );
     send_ix(svm, signer, ix)
 }
+fn send_withdraw(
+    svm: &mut LiteSVM, signer: &Keypair, vault_owner: Pubkey, usdc_mint: Pubkey, dest: Pubkey, amount: u64,
+) -> bool {
+    let vault = vault_pda(vault_owner);
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::WithdrawTrading { amount }.data(),
+        leashvault_desk::accounts::WithdrawTrading {
+            owner: signer.pubkey(),
+            vault_config: vault,
+            trading_policy: policy_pda(vault),
+            usdc_mint,
+            owner_usdc: dest,
+            trading_cash: trading_cash_pda(vault),
+            token_program: spl_token::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
+}
 fn send_buy(
     svm: &mut LiteSVM, agent: &Keypair, owner: Pubkey,
     stock_mint: Pubkey, usdc_mint: Pubkey, shares: u64, version: u64,
@@ -849,4 +869,57 @@ fn frozen_vault_refuses_agent_buy() {
     // Then it is refused and cash is untouched
     assert!(!ok, "frozen vault must refuse trades");
     assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 500_000_000);
+}
+#[test]
+fn owner_withdraws_cash_and_peak_drops() {
+    // Given 1,000 deposited (owner's own account now holds 0)
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let wallet = owner_usdc_with(&mut s, 1_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 1_000_000_000));
+    // When the owner withdraws 400
+    assert!(send_withdraw(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 400_000_000));
+    // Then cash moved back and the peak dropped by the same amount
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 600_000_000);
+    assert_eq!(token_balance(&s.svm, wallet), 400_000_000);
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 600_000_000);
+}
+
+#[test]
+fn non_owner_cannot_withdraw() {
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let wallet = owner_usdc_with(&mut s, 1_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 1_000_000_000));
+    // When an attacker tries to withdraw
+    let attacker = funded_wallet(&mut s.svm);
+    let ok = send_withdraw(&mut s.svm, &attacker, owner_pk, usdc, wallet, 400_000_000);
+    // Then it fails and the vault keeps everything
+    assert!(!ok, "only the owner may withdraw");
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 1_000_000_000);
+}
+
+#[test]
+fn owner_can_withdraw_from_frozen_vault() {
+    // Given a vault frozen by a drawdown (same story as risk_setup)
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let wallet = owner_usdc_with(&mut s, 1_000_000_000);
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 1_000_000_000));
+    let agent = funded_wallet(&mut s.svm);
+    assert!(send_set_trading_agent(&mut s.svm, &s.owner, owner_pk, agent.pubkey()));
+    assert!(send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1));
+    assert!(send_set_price(&mut s.svm, &s.admin, s.desk_pda, stock, 10_000));
+    let keeper = funded_wallet(&mut s.svm);
+    assert!(send_check_risk(&mut s.svm, &keeper, owner_pk, stock, usdc));
+    assert!(read_vault(&s.svm, owner_pk).is_frozen);
+    // When the owner pulls out all remaining cash
+    assert!(send_withdraw(&mut s.svm, &s.owner, owner_pk, usdc, wallet, 500_000_000));
+    // Then the owner has it, and the vault stays frozen for the agent
+    assert_eq!(token_balance(&s.svm, wallet), 500_000_000);
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 0);
+    assert!(read_vault(&s.svm, owner_pk).is_frozen);
 }
