@@ -717,3 +717,50 @@ fn req42_agent_buys_shares() {
     assert_eq!(token_balance(&s.svm, vault_shares_pda(&vault, &stock)), 2);
     assert_eq!(read_policy(&s.svm, owner_pk).daily_traded, 500_000_000);
 }
+#[test]
+fn wrong_agent_cannot_buy() {
+    let (mut s, _agent) = buy_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the OWNER (not the agent) tries to buy
+    let ok = send_buy(&mut s.svm, &s.owner, owner_pk, stock, usdc, 1, 1);
+    // Then it fails and cash is untouched
+    assert!(!ok, "only the trading agent may buy");
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 3_000_000_000);
+}
+
+#[test]
+fn req37_stale_policy_version_rejected() {
+    let (mut s, agent) = buy_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the agent claims version 0 (current is 1)
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 1, 0);
+    assert!(!ok, "stale version must be refused");
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 3_000_000_000);
+}
+
+#[test]
+fn req40_trade_over_per_trade_cap_rejected() {
+    let (mut s, agent) = buy_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // When the agent buys 3 shares = $750, over the $500 cap
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 3, 1);
+    assert!(!ok, "over per-trade cap must be refused");
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 3_000_000_000);
+}
+
+#[test]
+fn req41_daily_cap_enforced() {
+    let (mut s, agent) = buy_setup();
+    let (owner_pk, usdc, stock) = (s.owner.pubkey(), s.usdc_mint, s.stock_mint);
+    // Given four $500 buys = exactly the $2,000 daily cap
+    for _ in 0..4 {
+        assert!(send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1));
+        s.svm.expire_blockhash();
+    }
+    // When the agent tries a fifth
+    let ok = send_buy(&mut s.svm, &agent, owner_pk, stock, usdc, 2, 1);
+    // Then it fails and the day's total stays at the cap
+    assert!(!ok, "fifth buy must exceed the daily cap");
+    assert_eq!(read_policy(&s.svm, owner_pk).daily_traded, 2_000_000_000);
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 1_000_000_000);
+}
