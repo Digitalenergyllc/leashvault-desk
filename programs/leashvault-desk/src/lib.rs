@@ -44,7 +44,12 @@ pub mod leashvault_desk {
     }
         pub fn set_trading_agent(ctx: Context<SetTradingAgent>, agent: Pubkey) -> Result<()> {
         set_trading_agent::handler(ctx, agent)
+    }    
+        pub fn deposit_trading(ctx: Context<DepositTrading>, amount: u64) -> Result<()> {
+        deposit_trading::handler(ctx, amount)
     }
 }
+
+
 
 

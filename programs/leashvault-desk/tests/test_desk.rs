@@ -292,6 +292,7 @@ struct VaultSetup {
     owner: Keypair,
     usdc_mint: Pubkey,
     stock_mint: Pubkey,
+    admin: Keypair,
 }
 
 fn vault_setup() -> VaultSetup {
@@ -304,7 +305,40 @@ fn vault_setup() -> VaultSetup {
     assert!(send_set_price(&mut svm, &admin, desk_pda, stock_mint, 25_000));
     let owner = funded_wallet(&mut svm);
     assert!(send_initialize_vault(&mut svm, &owner, desk_pda, usdc_mint));
-    VaultSetup { svm, desk_pda, owner, usdc_mint, stock_mint }
+    VaultSetup { svm, desk_pda, admin, owner, usdc_mint, stock_mint }
+}
+fn owner_usdc_with(s: &mut VaultSetup, amount: u64) -> Pubkey {
+    let owner_usdc = CreateAssociatedTokenAccount::new(&mut s.svm, &s.owner, &s.usdc_mint).send().unwrap();
+    MintTo::new(&mut s.svm, &s.admin, &s.usdc_mint, &owner_usdc, amount).send().unwrap();
+    owner_usdc
+}
+
+fn set_default_policy(s: &mut VaultSetup) {
+    // 500 USDC per trade, 2,000 per day, 1 minimum, 20% drawdown
+    let owner_pk = s.owner.pubkey();
+    let (desk, stock) = (s.desk_pda, s.stock_mint);
+    assert!(send_configure_policy(&mut s.svm, &s.owner, owner_pk, desk, &[stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000));
+}
+
+fn send_deposit(
+    svm: &mut LiteSVM, signer: &Keypair, vault_owner: Pubkey, usdc_mint: Pubkey, source: Pubkey, amount: u64,
+) -> bool {
+    let vault = vault_pda(vault_owner);
+    let ix = Instruction::new_with_bytes(
+        leashvault_desk::id(),
+        &leashvault_desk::instruction::DepositTrading { amount }.data(),
+        leashvault_desk::accounts::DepositTrading {
+            owner: signer.pubkey(),
+            vault_config: vault,
+            trading_policy: policy_pda(vault),
+            usdc_mint,
+            owner_usdc: source,
+            trading_cash: trading_cash_pda(vault),
+            token_program: spl_token::ID,
+        }
+        .to_account_metas(None),
+    );
+    send_ix(svm, signer, ix)
 }
 #[test]
 fn req59_initialize_desk_records_admin() {
@@ -572,4 +606,53 @@ fn non_owner_cannot_configure_policy() {
     let attacker = funded_wallet(&mut s.svm);
     let ok = send_configure_policy(&mut s.svm, &attacker, owner_pk, s.desk_pda, &[stock], 500_000_000, 2_000_000_000, 1_000_000, 2_000);
     assert!(!ok, "non-owner should fail");
+}
+#[test]
+fn req46_first_deposit_sets_peak() {
+    // Given a vault with a policy and an owner holding 2,000 USDC
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let source = owner_usdc_with(&mut s, 2_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    // When the owner deposits 1,000 USDC
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 1_000_000_000));
+    // Then trading cash holds 1,000 and the peak is 1,000
+    assert_eq!(token_balance(&s.svm, trading_cash_pda(vault_pda(owner_pk))), 1_000_000_000);
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 1_000_000_000);
+}
+
+#[test]
+fn req47_later_deposit_raises_peak() {
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let source = owner_usdc_with(&mut s, 2_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 1_000_000_000));
+    // When the owner deposits another 500
+    assert!(send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 500_000_000));
+    // Then the peak rises by 500
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 1_500_000_000);
+}
+
+#[test]
+fn non_owner_cannot_deposit_into_vault() {
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    let attacker = funded_wallet(&mut s.svm);
+    let attacker_usdc = CreateAssociatedTokenAccount::new(&mut s.svm, &attacker, &usdc).send().unwrap();
+    MintTo::new(&mut s.svm, &s.admin, &usdc, &attacker_usdc, 100_000_000).send().unwrap();
+    let ok = send_deposit(&mut s.svm, &attacker, owner_pk, usdc, attacker_usdc, 100_000_000);
+    assert!(!ok, "non-owner deposit should fail");
+    assert_eq!(read_policy(&s.svm, owner_pk).peak_value, 0);
+}
+
+#[test]
+fn zero_deposit_rejected() {
+    let mut s = vault_setup();
+    set_default_policy(&mut s);
+    let source = owner_usdc_with(&mut s, 2_000_000_000);
+    let (owner_pk, usdc) = (s.owner.pubkey(), s.usdc_mint);
+    let ok = send_deposit(&mut s.svm, &s.owner, owner_pk, usdc, source, 0);
+    assert!(!ok, "zero deposit should fail");
 }
