@@ -123,6 +123,7 @@ describe("LeashVault on devnet", () => {
   });
 
   it("7. Agent tries 3 shares ($750, over the cap): REFUSED", async () => {
+    await new Promise(r => setTimeout(r, 1500)); // let the RPC catch up with step 6
     await expectError(buy(3), "TradeExceedsCap");
     assert.equal(await cashBalance(), 500e6);
   });
@@ -135,11 +136,15 @@ describe("LeashVault on devnet", () => {
 
   it("9. Price crashes to $100: value $700 < floor $880, VAULT FROZEN", async () => {
     await setPrice(10_000);
-    link(await checkRisk());
+        // Different signer than step 8, so this tx can never be a duplicate of step 8's check
+    link(await program.methods.checkRisk()
+      .accountsPartial({ caller: owner.publicKey, vaultConfig, tradingPolicy, deskTicker, stockMint, usdcMint, tradingCash, vaultShares })
+      .signers([owner]).rpc());
     assert.isTrue((await vault()).isFrozen);
   });
 
   it("10. Frozen: agent buy of 1 share is REFUSED", async () => {
+    await new Promise(r => setTimeout(r, 1500)); // let the RPC catch up with the freeze
     await expectError(buy(1), "VaultFrozen");
   });
 
